@@ -205,6 +205,32 @@ export function useInstanceActions(onChanged: (silent?: boolean) => void) {
     })
   }
 
+  // 升降配抢机: keep retrying the resize in a background grab job until capacity frees up.
+  const doResizeGrab = () => {
+    if (!resize) return
+    const inst = resize
+    guard(inst, async () => {
+      await api.startGrabJob({
+        account_id: inst.account_id,
+        region: inst.region,
+        mode: 'resize',
+        resize_instance_id: inst.id,
+        target_ocpus: ocpus,
+        target_memory_in_gbs: mem,
+        resize_step: false,
+        display_name: inst.display_name,
+        shape: inst.shape,
+        ocpus: inst.ocpus,
+        memory_in_gbs: inst.memory_in_gbs,
+        boot_volume_gb: 50,
+        interval_sec: 60,
+        jitter_sec: 15,
+      })
+      setResize(null)
+      toast(`已创建升配抢机任务：${inst.ocpus}C/${inst.memory_in_gbs}G → ${ocpus}C/${mem}G`, { actionLabel: '查看任务', onAction: () => navigate('/compute/grabber') })
+    })
+  }
+
   const doReinstall = () => {
     if (!reinstall || !imageId) return
     const inst = reinstall
@@ -312,6 +338,14 @@ export function useInstanceActions(onChanged: (silent?: boolean) => void) {
             <button className="btn" onClick={() => setResize(null)}>
               取消
             </button>
+            <button
+              className="btn"
+              onClick={doResizeGrab}
+              disabled={!resize || isBusy(resize.id) || (ocpus === resize.ocpus && mem === resize.memory_in_gbs)}
+              title="没货（Out of host capacity）时在后台一直重试，直到调整成功"
+            >
+              没货就一直抢
+            </button>
             <button className="btn btn-primary" onClick={doResize} disabled={resize ? isBusy(resize.id) : false}>
               保存更改
             </button>
@@ -337,6 +371,7 @@ export function useInstanceActions(onChanged: (silent?: boolean) => void) {
             <input type="number" min={1} max={1024} value={mem} onChange={(e) => setMem(Number(e.target.value))} className="input" />
           </Field>
           <p className="rounded-md bg-warn-soft px-3 py-2 text-[12px] text-warn">提交后实例会重启以应用新配置。</p>
+          <p className="text-[12px] text-ink-3">升配报「Out of host capacity」时，点「没货就一直抢」创建升降配抢机任务，后台反复重试直到升配成功。</p>
         </div>
       </Dialog>
 

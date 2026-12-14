@@ -142,7 +142,15 @@ export function GrabberPage({ route }: { route: Route }) {
       sortValue: (j) => j.ocpus,
       cell: (j) => (
         <span className="whitespace-nowrap">
-          {j.ocpus}C / {j.memory_in_gbs}G <span className="text-ink-3">· {j.boot_volume_gb}GB</span>
+          {j.ocpus}C / {j.memory_in_gbs}G
+          {j.mode === 'resize' && j.target_ocpus != null ? (
+            <>
+              {' '}→ {j.target_ocpus}C / {j.target_memory_in_gbs}G{' '}
+              <Badge tone="neutral">{j.status !== 'RUNNING' ? '升降配' : j.phase === 'launch' ? '先抢小规格' : '升配中'}</Badge>
+            </>
+          ) : (
+            <span className="text-ink-3"> · {j.boot_volume_gb}GB</span>
+          )}
         </span>
       ),
     },

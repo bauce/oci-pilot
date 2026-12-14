@@ -321,7 +321,15 @@ export interface GrabJobView {
   request?: (GrabPayload & { account_id: string }) | null
   fallback_count?: number
   rate_limited_count?: number
+  mode?: GrabMode
+  /** resize mode: 'launch' while the seed instance is being grabbed, then 'resize' */
+  phase?: 'launch' | 'resize' | null
+  target_ocpus?: number | null
+  target_memory_in_gbs?: number | null
 }
+
+/** launch = create the spec directly; resize = 升降配抢机 (small instance, then resize to the target) */
+export type GrabMode = 'launch' | 'resize'
 
 export interface GrabPayload {
   display_name: string
@@ -339,6 +347,13 @@ export interface GrabPayload {
   fallback?: GrabSpec[]
   post_open_ports?: boolean
   post_enable_ipv6?: boolean
+  mode?: GrabMode
+  /** resize mode: upgrade this existing instance instead of launching a seed */
+  resize_instance_id?: string
+  target_ocpus?: number
+  target_memory_in_gbs?: number
+  /** resize mode: climb one OCPU at a time */
+  resize_step?: boolean
 }
 
 export interface NotifyConfig {

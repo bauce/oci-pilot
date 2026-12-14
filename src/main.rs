@@ -19,7 +19,7 @@ mod quick_import;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use config::{AccountConfig, default_config_path, load_config, parse_oci_ini, save_config};
-use grabber::{GrabRequest, GrabberManager};
+use grabber::{GrabMode, GrabRequest, GrabberManager};
 use oci::{OciClient, compute, identity, network};
 use std::fs;
 use std::path::PathBuf;
@@ -129,6 +129,18 @@ enum Commands {
         interval: u64,
         #[arg(long, default_value = "oci-pilot-arm")]
         display_name: String,
+        /// 升降配抢机: resize to this many OCPUs (launches the spec above first unless --resize-instance)
+        #[arg(long)]
+        target_ocpus: Option<f64>,
+        /// 升降配抢机: target memory in GB (default 6 GB per target OCPU)
+        #[arg(long)]
+        target_memory: Option<f64>,
+        /// 升降配抢机: resize this existing instance instead of launching a seed
+        #[arg(long)]
+        resize_instance: Option<String>,
+        /// 升降配抢机: climb one OCPU at a time
+        #[arg(long)]
+        step: bool,
     },
 }
 
@@ -267,6 +279,10 @@ async fn main() -> Result<()> {
             disk,
             interval,
             display_name,
+            target_ocpus,
+            target_memory,
+            resize_instance,
+            step,
         } => {
             let cfg = load_config(&cfg_path)?;
             let acc = find_account(&cfg.accounts, &account)?.clone();
@@ -294,6 +310,11 @@ async fn main() -> Result<()> {
                         fallback: vec![],
                         post_open_ports: false,
                         post_enable_ipv6: false,
+                        mode: if target_ocpus.is_some() || resize_instance.is_some() { GrabMode::Resize } else { GrabMode::Launch },
+                        target_memory_in_gbs: target_memory.or(target_ocpus.map(|c| c * 6.0)),
+                        target_ocpus,
+                        resize_instance_id: resize_instance,
+                        resize_step: step,
                     },
                 )
                 .await?;

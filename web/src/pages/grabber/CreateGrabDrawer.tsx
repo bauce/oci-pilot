@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight, Rocket, Sparkles } from 'lucide-react'
-import { api, GrabSpec } from '../../api'
+import { api, GrabMode, GrabSpec } from '../../api'
 import { useApp } from '../../app/store'
 import { errMsg } from '../../lib/hooks'
 import { Field, SearchInput } from '../../ui/bits'
@@ -48,6 +48,11 @@ export function CreateGrabDrawer({
   const [cloudInit, setCloudInit] = useState('')
   const [advanced, setAdvanced] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [mode, setMode] = useState<GrabMode>('launch')
+  const [tOcpus, setTOcpus] = useState(4)
+  const [tMem, setTMem] = useState(24)
+  const [step, setStep] = useState(false)
+  const resize = mode === 'resize'
 
   useEffect(() => {
     if (!open) return
@@ -57,8 +62,24 @@ export function CreateGrabDrawer({
   }, [open])
 
   useEffect(() => {
-    if (!nameTouched) setName(shape.includes('A1') ? `oci-arm-${ocpus}c${mem}g` : `oci-amd-${ocpus}c${mem}g`)
-  }, [shape, ocpus, mem, nameTouched])
+    const [c, g] = resize ? [tOcpus, tMem] : [ocpus, mem]
+    if (!nameTouched) setName(shape.includes('A1') ? `oci-arm-${c}c${g}g` : `oci-amd-${c}c${g}g`)
+  }, [shape, ocpus, mem, nameTouched, resize, tOcpus, tMem])
+
+  const switchMode = (m: GrabMode) => {
+    setMode(m)
+    if (m === 'resize') {
+      // 升降配: start small (most likely to have stock), aim for the full free allowance.
+      setShape('VM.Standard.A1.Flex')
+      setOcpus(1)
+      setMem(6)
+      setTOcpus(4)
+      setTMem(24)
+    } else {
+      setOcpus(2)
+      setMem(12)
+    }
+  }
 
   const audit = useMemo(() => new Map(fleet?.accounts.map((a) => [a.account.id, a.audit]) ?? []), [fleet])
   const armFree = (id: string) => {
@@ -84,19 +105,22 @@ export function CreateGrabDrawer({
     new Set(accounts.filter((a) => ids.includes(a.id)).flatMap((a) => (a.subscribed_regions?.length ? a.subscribed_regions : [a.region]))),
   ).sort()
 
+  // What the account must have room for in the end.
+  const [needC, needG] = resize ? [tOcpus, tMem] : [ocpus, mem]
   const pickFree = () => {
     const next = accounts
       .filter((a) => {
         const f = armFree(a.id)
-        return health[a.id]?.status !== 'AUTH_FAILED' && f && f.c >= ocpus && f.g >= mem
+        return health[a.id]?.status !== 'AUTH_FAILED' && f && f.c >= needC && f.g >= needG
       })
       .map((a) => a.id)
     setIds(next)
-    toast(next.length ? `已选中 ${next.length} 个剩余额度足够 ${ocpus}C/${mem}G 的账号` : '没有额度足够的账号（需要先在概览页巡检一次）', { isErr: !next.length })
+    toast(next.length ? `已选中 ${next.length} 个剩余额度足够 ${needC}C/${needG}G 的账号` : '没有额度足够的账号（需要先在概览页巡检一次）', { isErr: !next.length })
   }
 
   const submit = async () => {
     if (!ids.length) return toast('请至少选择一个账号', { isErr: true })
+    if (resize && tOcpus === ocpus && tMem === mem) return toast('先抢的规格和目标规格一样，直接用「直接抢」即可', { isErr: true })
     setBusy(true)
     try {
       const res = await api.fleetBatchGrab({
@@ -116,6 +140,8 @@ export function CreateGrabDrawer({
         fallback,
         post_open_ports: postOpenPorts,
         post_enable_ipv6: postEnableIpv6,
+        mode,
+        ...(resize ? { target_ocpus: tOcpus, target_memory_in_gbs: tMem, resize_step: step } : {}),
       })
       toast(`已创建 ${res.started.length} 个抢机任务${res.failed.length ? `，${res.failed.length} 个失败：${res.failed.map((f) => f.account).join('、')}` : ''}`, {
         isErr: res.started.length === 0,
@@ -141,7 +167,7 @@ export function CreateGrabDrawer({
       footer={
         <>
           <span className="mr-auto text-[12px] text-ink-3">
-            将创建 {ids.length} 个任务 · {ocpus}C / {mem}G / {disk}GB
+            将创建 {ids.length} 个任务 · {ocpus}C / {mem}G{resize ? ` → ${tOcpus}C / ${tMem}G` : ''} / {disk}GB
           </span>
           <button className="btn" onClick={onClose}>
             取消
@@ -154,9 +180,25 @@ export function CreateGrabDrawer({
     >
       <div className="space-y-6">
         <section>
-          <h3 className="mb-2 text-[13px] font-semibold">1. 规格</h3>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-[13px] font-semibold">1. 规格</h3>
+            <div className="seg" role="group" aria-label="抢机方式">
+              <button type="button" aria-pressed={!resize} onClick={() => switchMode('launch')}>
+                直接抢
+              </button>
+              <button type="button" aria-pressed={resize} onClick={() => switchMode('resize')}>
+                升降配抢机
+              </button>
+            </div>
+          </div>
+          {resize && (
+            <p className="mb-3 rounded-md bg-accent-soft px-3 py-2 text-[12px] leading-relaxed text-ink-2">
+              有些区域直接开不出 4C/24G。这个模式先抢一台小规格实例（更容易有货），抢到后在后台反复把它升配到目标规格，直到成功；没货时实例保持原规格继续用。每次升配实例会重启一次。
+            </p>
+          )}
+          {resize && <span className="field-label">先抢的小规格</span>}
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {PRESETS.map((p) => (
+            {PRESETS.filter((p) => !resize || p.shape.includes('Flex')).map((p) => (
               <button
                 key={p.id}
                 type="button"
@@ -185,6 +227,34 @@ export function CreateGrabDrawer({
               <input type="number" min={50} max={200} value={disk} onChange={(e) => setDisk(Number(e.target.value))} className="input" />
             </Field>
           </div>
+          {resize && (
+            <div className="mt-3 rounded-lg border border-line px-3.5 py-3">
+              <span className="field-label">升配目标</span>
+              <div className="grid grid-cols-3 items-end gap-3">
+                <Field label="目标 OCPU">
+                  <input
+                    type="number"
+                    min={1}
+                    max={shape.includes('A1') ? 4 : 64}
+                    value={tOcpus}
+                    onChange={(e) => {
+                      const v = Number(e.target.value)
+                      setTOcpus(v)
+                      if (shape.includes('A1')) setTMem(v * 6)
+                    }}
+                    className="input"
+                  />
+                </Field>
+                <Field label="目标内存 (GB)">
+                  <input type="number" min={1} max={shape.includes('A1') ? 24 : 1024} value={tMem} onChange={(e) => setTMem(Number(e.target.value))} className="input" />
+                </Field>
+                <label className="flex h-8 cursor-pointer items-center gap-1.5 text-[13px]" title="每次只多加 1 个 OCPU，每升成一级就保留下来；容量紧张时比一步到位更容易成功">
+                  <input type="checkbox" checked={step} onChange={(e) => setStep(e.target.checked)} />
+                  逐级升配
+                </label>
+              </div>
+            </div>
+          )}
           {fallbackOptions.length > 0 && (
             <div className="mt-3">
               <span className="field-label">降级备选（首选规格没货时依次尝试）</span>
@@ -243,7 +313,7 @@ export function CreateGrabDrawer({
                   </span>
                   {st && st !== 'ALIVE' && <span className="badge badge-bad">{st}</span>}
                   {f && (
-                    <span className={`mono flex-none text-[12px] ${f.c >= ocpus && f.g >= mem ? 'text-good' : 'text-ink-3'}`} title="ARM 剩余额度">
+                    <span className={`mono flex-none text-[12px] ${f.c >= needC && f.g >= needG ? 'text-good' : 'text-ink-3'}`} title="ARM 剩余额度">
                       余 {f.c}C/{f.g}G
                     </span>
                   )}
