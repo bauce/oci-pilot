@@ -124,7 +124,16 @@ fn writable(dir: &Path) -> bool {
 }
 
 /// Ok when this panel can upgrade itself; Err(reason, shown in the UI) otherwise.
+/// Worked out once: after a swap the running program's own path no longer resolves.
 pub fn target() -> Result<Target> {
+    static T: std::sync::OnceLock<std::result::Result<(PathBuf, PathBuf, String), String>> = std::sync::OnceLock::new();
+    match T.get_or_init(|| detect().map(|t| (t.exe, t.dist, t.unit)).map_err(|e| format!("{:#}", e))) {
+        Ok((exe, dist, unit)) => Ok(Target { exe: exe.clone(), dist: dist.clone(), unit: unit.clone() }),
+        Err(e) => bail!("{}", e),
+    }
+}
+
+fn detect() -> Result<Target> {
     if crate::updater::deploy() != "binary" {
         bail!("Docker 部署由宿主机升级助手负责");
     }
@@ -394,7 +403,14 @@ pub fn rollback(data: &Path) -> Result<String> {
         return Err(e).context("回退失败");
     }
     set(data, "restarting", format!("正在回退到 v{}…", prev), VERSION, &prev, true);
-    restart(&t.unit)?;
+    // Restart only after the HTTP reply has gone out.
+    let unit = t.unit.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        if let Err(e) = restart(&unit) {
+            tracing::warn!("rollback restart failed: {e:#}");
+        }
+    });
     Ok(prev)
 }
 
