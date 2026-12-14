@@ -20,3 +20,4 @@ ssh_id_*
 .DS_Store
 .vscode/
 .idea/
+*.tsbuildinfo
