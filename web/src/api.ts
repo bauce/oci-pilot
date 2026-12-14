@@ -178,6 +178,13 @@ export interface UpdateHelper {
   message: string
   auto: boolean
   pending: boolean
+  /** docker = host helper from install.sh; self = the panel upgrades its own program (binary installs) */
+  kind?: 'docker' | 'self'
+  /** self: version kept for one-click rollback */
+  prev_version?: string | null
+  /** self: package name for this machine, and whether the latest release has it */
+  package?: string | null
+  package_ready?: boolean
 }
 
 export interface UpdateInfo {
@@ -191,6 +198,9 @@ export interface UpdateInfo {
   checked_at: string | null
   check_error: string | null
   helper: UpdateHelper | null
+  /** binary installs that cannot upgrade themselves: why */
+  self_unsupported?: string | null
+  releases_url?: string
 }
 
 export interface LocalBackup {
@@ -599,6 +609,7 @@ export const api = {
   checkUpdate: () => req<UpdateInfo>('/system/update/check', post()),
   applyUpdate: () => req<UpdateInfo>('/system/update/apply', post()),
   setAutoUpdate: (auto: boolean) => req<UpdateInfo>('/system/update/auto', put({ auto })),
+  rollbackUpdate: () => req<UpdateInfo>('/system/update/rollback', post()),
   authLogin: (password: string, code?: string) => req<{ ok: boolean; token: string }>('/auth/login', post({ password, code })),
   authLogout: () => req('/auth/logout', post()),
   getNotify: () => req<NotifyConfig>('/notify'),

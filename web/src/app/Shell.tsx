@@ -40,7 +40,7 @@ import { api, getPilotToken, setPilotToken } from '../api'
 import { usePersistent } from '../lib/hooks'
 import { href, navigate, Route } from '../lib/router'
 import { useApp } from './store'
-import { UpdateBanner } from '../pages/system/Update'
+import { SidebarVersion, UpdateBanner } from '../pages/system/Update'
 
 export interface NavItem {
   label: string
@@ -198,6 +198,7 @@ function Sidebar({ route, collapsed, onNavigate }: { route: Route; collapsed: bo
           </div>
         ))}
       </div>
+      <SidebarVersion collapsed={collapsed} onNavigate={onNavigate} />
     </nav>
   )
 }

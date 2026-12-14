@@ -124,6 +124,8 @@ curl -fsSL https://raw.githubusercontent.com/xirichuyi/oci-pilot/main/install.sh
 
 面板跑在容器里没法升级自己，所以安装脚本会在服务器上装一个很小的「升级助手」（systemd 服务，名字是 `oci-pilot-upgrade`），面板通过数据目录里的 `updater/` 文件夹告诉它「现在升级」或「开没开自动升级」。用 0.1.0 安装的老用户运行一次命令行升级就会装上。没有 systemd 的系统只能用命令行升级。
 
+**不用 Docker、直接跑程序的面板**（源码编译或下载程序包，用 systemd 服务管理）从 v0.4.0 起也能在面板里一键升级 / 自动升级：面板从 GitHub Release 下载对应架构的 `oci-pilot-linux-{amd64,arm64}.tar.gz`，用 `SHA256SUMS` 校验，备份数据后替换程序和 `web/dist`，再重启自己的 systemd 服务；新版本 150 秒内没正常启动会自动换回旧版本，升级后也可以在面板里一键回退到上一版。前提是服务以有写权限的用户运行、程序目录和 `web/` 可写。当前版本号显示在侧边栏底部。
+
 镜像标签：`latest` = 最新正式版（安装和升级用的就是它），`0.2.0` / `0.2` = 指定版本，`edge` = main 分支的最新代码（未发布，尝鲜用）。不想让面板连 GitHub 检查更新，设置环境变量 `OCI_PILOT_NO_UPDATE_CHECK=1`。
 
 ### 方式二：Docker Compose 手动部署

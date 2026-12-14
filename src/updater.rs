@@ -47,6 +47,17 @@ pub struct Release {
     pub url: String,
     pub notes: String,
     pub published_at: String,
+    /// Downloadable files (program packages for binary installs, SHA256SUMS).
+    #[serde(default)]
+    pub assets: Vec<Asset>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Asset {
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub size: u64,
 }
 
 /// Persisted in data/update-check.json so a restart doesn't forget what was seen or notified.
@@ -139,6 +150,18 @@ async fn fetch_latest() -> Result<Release> {
         url: v["html_url"].as_str().unwrap_or_default().to_string(),
         notes,
         published_at: v["published_at"].as_str().unwrap_or_default().to_string(),
+        assets: v["assets"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|x| Asset {
+                        name: x["name"].as_str().unwrap_or_default().to_string(),
+                        url: x["browser_download_url"].as_str().unwrap_or_default().to_string(),
+                        size: x["size"].as_u64().unwrap_or(0),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
     })
 }
 
@@ -181,7 +204,16 @@ pub async fn check_manual(data: &Path) -> Result<()> {
     Ok(())
 }
 
-// ---------- host helper (docker installs) ----------
+/// The latest known release when it is newer than the running build.
+pub fn latest_newer() -> Option<Release> {
+    mem().lock().unwrap().state.latest.clone().filter(|r| is_newer(&r.version, VERSION))
+}
+
+pub fn auto_enabled(data: &Path) -> bool {
+    helper_config(data).auto
+}
+
+// ---------- host helper (docker installs) / self-upgrade (binary installs) ----------
 
 fn helper_dir(data: &Path) -> PathBuf {
     data.join("updater")
@@ -207,8 +239,10 @@ struct HelperConfig {
     auto: bool,
 }
 
+/// Docker: the host helper's state.json. Binary: our own self.json (same fields).
 fn helper_state(data: &Path) -> Option<HelperState> {
-    let s = std::fs::read_to_string(helper_dir(data).join("state.json")).ok()?;
+    let file = if deploy() == "docker" { helper_dir(data).join("state.json") } else { crate::selfupdate::state_path(data) };
+    let s = std::fs::read_to_string(file).ok()?;
     serde_json::from_str(&s).ok()
 }
 
@@ -220,10 +254,18 @@ fn helper_config(data: &Path) -> HelperConfig {
 }
 
 pub fn helper_installed(data: &Path) -> bool {
-    deploy() == "docker" && helper_state(data).is_some()
+    if deploy() == "docker" {
+        helper_state(data).is_some()
+    } else {
+        crate::selfupdate::target().is_ok()
+    }
 }
 
 pub fn request_upgrade(data: &Path) -> Result<()> {
+    if deploy() == "binary" {
+        let rel = mem().lock().unwrap().state.latest.clone().context("还没有检查到可用的版本，先点「检查更新」")?;
+        return crate::selfupdate::start(data.to_path_buf(), rel);
+    }
     if !helper_installed(data) {
         bail!("没有安装升级助手：在服务器上运行一次安装脚本的 upgrade 命令即可装上");
     }
@@ -234,7 +276,11 @@ pub fn request_upgrade(data: &Path) -> Result<()> {
 }
 
 pub fn set_auto(data: &Path, auto: bool) -> Result<()> {
-    if !helper_installed(data) {
+    if deploy() == "binary" {
+        if let Err(e) = crate::selfupdate::target() {
+            bail!("无法开启自动升级：{:#}", e);
+        }
+    } else if !helper_installed(data) {
         bail!("没有安装升级助手，无法开启自动升级");
     }
     let dir = helper_dir(data);
@@ -250,18 +296,41 @@ pub fn info(data: &Path) -> Value {
     let st = mem().lock().unwrap().state.clone();
     let latest = st.latest.clone();
     let update_available = latest.as_ref().map(|r| is_newer(&r.version, VERSION)).unwrap_or(false);
-    let helper = helper_state(data).filter(|_| deploy() == "docker");
+    let docker = deploy() == "docker";
+    // Binary installs: the panel is its own helper when it can replace itself.
+    let self_target = if docker { None } else { Some(crate::selfupdate::target()) };
+    let self_ok = matches!(self_target, Some(Ok(_)));
+    let helper = if docker {
+        helper_state(data)
+    } else if self_ok {
+        Some(helper_state(data).unwrap_or_else(|| HelperState { last_result: "installed".into(), ..Default::default() }))
+    } else {
+        None
+    };
     let helper_json = helper.map(|h| {
-        json!({
+        let mut v = json!({
+            "kind": if docker { "docker" } else { "self" },
             "helper_version": h.helper_version,
             "installed_at": h.installed_at,
             "last_run": h.last_run,
             "last_result": h.last_result,
             "message": h.message,
             "auto": helper_config(data).auto,
-            "pending": helper_dir(data).join("request").exists(),
-        })
+            "pending": if docker { helper_dir(data).join("request").exists() } else { crate::selfupdate::busy() },
+        });
+        if !docker {
+            v["prev_version"] = json!(crate::selfupdate::prev_version());
+            v["package"] = json!(crate::selfupdate::asset_name());
+            v["package_ready"] = json!(latest
+                .as_ref()
+                .is_some_and(|r| r.assets.iter().any(|a| Some(&a.name) == crate::selfupdate::asset_name().as_ref())));
+        }
+        v
     });
+    let self_unsupported = match self_target {
+        Some(Err(e)) => Some(format!("{:#}", e)),
+        _ => None,
+    };
     json!({
         "current": VERSION,
         "build": build(),
@@ -273,12 +342,14 @@ pub fn info(data: &Path) -> Value {
         "checked_at": st.checked_at,
         "check_error": st.error,
         "helper": helper_json,
+        "self_unsupported": self_unsupported,
+        "releases_url": format!("https://github.com/{}/releases", REPO),
     })
 }
 
 /// The helper's last finished upgrade, if it has not been announced yet: (title, body).
 fn unannounced_upgrade(data: &Path) -> Option<(String, String)> {
-    let h = helper_state(data).filter(|_| deploy() == "docker")?;
+    let h = helper_state(data)?;
     let title = match h.last_result.as_str() {
         "upgraded" => "面板已升级 ✅",
         "rolled_back" => "面板升级失败，已回滚 ⚠️",

@@ -161,6 +161,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/system/update/check", post(update_check))
         .route("/system/update/apply", post(update_apply))
         .route("/system/update/auto", put(update_auto))
+        .route("/system/update/rollback", post(update_rollback))
         .route("/settings/security/rotate-key", post(rotate_master_key))
         .route("/backup/export", post(backup_export))
         .route("/backup/import", post(backup_import))
@@ -1809,6 +1810,7 @@ pub async fn run_server(host: &str, port: u16) -> anyhow::Result<()> {
     }
     apply_pending_reset(&state).await;
     crate::backup::spawn(data_dir.clone());
+    crate::selfupdate::spawn_auto(data_dir.clone());
     {
         let s3 = state.clone();
         crate::updater::spawn(data_dir.clone(), move |title, body| {
@@ -1826,6 +1828,8 @@ pub async fn run_server(host: &str, port: u16) -> anyhow::Result<()> {
     let addr = format!("{}:{}", host, port);
     tracing::info!("OCI Pilot Web + API listening on http://{}", addr);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
+    // Listening: a self-upgrade that restarted into this version has succeeded.
+    crate::selfupdate::finalize(&data_dir);
     axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await?;
     Ok(())
 }
@@ -2076,6 +2080,13 @@ async fn update_apply(State(state): State<AppState>) -> ApiResult<Value> {
     let dir = data_dir_of(&state);
     crate::updater::request_upgrade(&dir)?;
     tracing::info!("upgrade requested from the panel");
+    Ok(Json(crate::updater::info(&dir)))
+}
+
+async fn update_rollback(State(state): State<AppState>) -> ApiResult<Value> {
+    let dir = data_dir_of(&state);
+    let prev = crate::selfupdate::rollback(&dir)?;
+    tracing::info!("rollback to v{} requested from the panel", prev);
     Ok(Json(crate::updater::info(&dir)))
 }
 

@@ -1,9 +1,9 @@
 import { ReactNode, useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowUpCircle, ExternalLink, Loader2, RefreshCw, X } from 'lucide-react'
+import { ArrowUpCircle, ExternalLink, History, Loader2, RefreshCw, Undo2, X } from 'lucide-react'
 import { api, UpdateInfo } from '../../api'
 import { errMsg } from '../../lib/hooks'
 import { fmtAgo, fmtTime } from '../../lib/format'
-import { navigate } from '../../lib/router'
+import { href, navigate } from '../../lib/router'
 import { Badge, CopyButton, Section } from '../../ui/bits'
 import { ConfirmDialog } from '../../ui/overlay'
 import { useToast } from '../../ui/toast'
@@ -17,14 +17,15 @@ const FINAL = ['upgraded', 'up_to_date', 'rolled_back', 'failed']
 const RESULT: Record<string, { label: string; tone: 'good' | 'warn' | 'bad' | 'neutral' | 'info' }> = {
   installed: { label: '已安装', tone: 'neutral' },
   running: { label: '升级中', tone: 'info' },
+  restarting: { label: '重启中', tone: 'info' },
   upgraded: { label: '升级成功', tone: 'good' },
   up_to_date: { label: '已是最新', tone: 'good' },
   rolled_back: { label: '失败已回滚', tone: 'warn' },
   failed: { label: '升级失败', tone: 'bad' },
 }
 
-/** Shared by the banner and the settings section: one fetch on mount, refreshed every 30 min. */
-function useUpdateInfo() {
+/** Shared by the banner, the sidebar and the settings section: one fetch on mount, refreshed every 30 min. */
+export function useUpdateInfo() {
   const [info, setInfo] = useState<UpdateInfo | null>(null)
   const reload = useCallback(() => api.getUpdate().then(setInfo).catch(() => {}), [])
   useEffect(() => {
@@ -63,6 +64,40 @@ export function UpdateBanner() {
         <X />
       </button>
     </div>
+  )
+}
+
+/** Version at the bottom of the sidebar; a dot when a newer release exists. */
+export function SidebarVersion({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: () => void }) {
+  const { info } = useUpdateInfo()
+  if (!info) return null
+  const up = info.update_available && info.latest
+  const title = up ? `当前 v${info.current}，新版本 v${info.latest!.version} 可升级` : `OCI Pilot v${info.current}${info.build !== 'dev' ? ` (${info.build.slice(0, 7)})` : ''}`
+  return (
+    <a
+      href={href('/settings/system')}
+      onClick={onNavigate}
+      title={title}
+      className={`flex h-10 flex-none items-center gap-2 border-t border-line text-[12px] text-ink-3 hover:text-ink ${collapsed ? 'justify-center' : 'px-4'}`}
+    >
+      {collapsed ? (
+        <span className="relative font-mono text-[11px]">
+          v{info.current.split('.').slice(0, 2).join('.')}
+          {up && <span className="absolute -top-1 -right-2 h-1.5 w-1.5 rounded-full bg-accent" />}
+        </span>
+      ) : (
+        <>
+          <span className="font-mono">v{info.current}</span>
+          {up ? (
+            <span className="ml-auto flex items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent">
+              <ArrowUpCircle className="h-3 w-3" /> v{info.latest!.version}
+            </span>
+          ) : (
+            info.latest && <span className="ml-auto text-[11px]">已是最新</span>
+          )}
+        </>
+      )}
+    </a>
   )
 }
 
@@ -155,14 +190,21 @@ export function UpdateSection() {
         // panel restarting — keep waiting
       }
       if (Date.now() - phase.since > 8 * 60 * 1000) {
-        setPhase({ kind: 'done', result: 'failed', message: '等待超时：升级助手 8 分钟内没有完成。在服务器上运行 bash /opt/oci-pilot/oci-pilot.sh status 查看情况' })
+        setPhase({
+          kind: 'done',
+          result: 'failed',
+          message:
+            info?.helper?.kind === 'self'
+              ? '等待超时：8 分钟内没有完成。在服务器上运行 journalctl -u <服务名> -n 50 查看日志'
+              : '等待超时：升级助手 8 分钟内没有完成。在服务器上运行 bash /opt/oci-pilot/oci-pilot.sh status 查看情况',
+        })
         return
       }
       timer.current = window.setTimeout(tick, 3000)
     }
     timer.current = window.setTimeout(tick, 3000)
     return () => window.clearTimeout(timer.current)
-  }, [phase, setInfo, toast])
+  }, [phase, setInfo, toast, info?.helper?.kind])
 
   const check = async () => {
     setChecking(true)
@@ -194,6 +236,24 @@ export function UpdateSection() {
     }
   }
 
+  const [confirmRollback, setConfirmRollback] = useState(false)
+  const rollback = async () => {
+    if (!info?.helper) return
+    setBusy(true)
+    try {
+      const prevRun = info.helper.last_run
+      const r = await api.rollbackUpdate()
+      setConfirmRollback(false)
+      // The panel restarts right away; the poll below picks up the result.
+      setInfo(r)
+      setPhase({ kind: 'waiting', prevRun, since: Date.now() })
+    } catch (e) {
+      toast(errMsg(e), { isErr: true })
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const toggleAuto = async (auto: boolean) => {
     try {
       setInfo(await api.setAutoUpdate(auto))
@@ -205,8 +265,11 @@ export function UpdateSection() {
 
   if (!info) return null
   const { latest, helper } = info
-  const waiting = phase.kind === 'waiting' || helper?.last_result === 'running' || helper?.pending
+  const waiting = phase.kind === 'waiting' || helper?.last_result === 'running' || helper?.last_result === 'restarting' || helper?.pending
   const res = helper ? RESULT[helper.last_result] : undefined
+  const self = helper?.kind === 'self'
+  // Binary installs need the release's program package for this CPU.
+  const noPackage = self && info.update_available && !helper?.package_ready
 
   return (
     <Section
@@ -216,9 +279,14 @@ export function UpdateSection() {
         </span>
       }
       actions={
-        <button className="btn btn-sm" onClick={check} disabled={checking || info.checks_disabled}>
-          <RefreshCw className={checking ? 'animate-spin' : ''} /> 检查更新
-        </button>
+        <>
+          <a className="btn btn-ghost btn-sm" href={info.releases_url ?? `https://github.com/${info.repo}/releases`} target="_blank" rel="noreferrer">
+            <History /> 更新日志
+          </a>
+          <button className="btn btn-sm" onClick={check} disabled={checking || info.checks_disabled}>
+            <RefreshCw className={checking ? 'animate-spin' : ''} /> 检查更新
+          </button>
+        </>
       }
     >
       <div className="grid gap-x-6 gap-y-1.5 text-[13px] sm:grid-cols-2">
@@ -262,7 +330,9 @@ export function UpdateSection() {
       {phase.kind === 'waiting' && (
         <div className="mt-4 flex items-center gap-2 rounded-lg bg-accent-soft px-3 py-2.5 text-[13px]">
           <Loader2 className="h-4 w-4 animate-spin text-accent" />
-          正在升级：拉取新镜像、备份数据、重启面板，通常 1–3 分钟。期间页面会短暂断开，完成后自动刷新。
+          {self
+            ? '正在升级：下载并校验新版本、备份数据、替换程序后重启面板，通常 1 分钟左右。期间页面会短暂断开，完成后自动刷新。'
+            : '正在升级：拉取新镜像、备份数据、重启面板，通常 1–3 分钟。期间页面会短暂断开，完成后自动刷新。'}
         </div>
       )}
       {phase.kind === 'done' && (
@@ -272,17 +342,31 @@ export function UpdateSection() {
         </div>
       )}
 
-      {info.deploy === 'docker' && helper && (
+      {helper && (
         <div className="mt-4 space-y-3 border-t border-line pt-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="text-[13px]">
               <div className="font-medium">一键升级</div>
-              <div className="text-[12px] text-ink-3">升级前自动备份；新版本启动失败会自动回滚到原来的版本。</div>
+              <div className="text-[12px] text-ink-3">
+                {self
+                  ? '从 GitHub 下载预编译程序（校验 SHA-256），升级前自动备份数据；新版本 150 秒内没正常启动会自动回退。'
+                  : '升级前自动备份；新版本启动失败会自动回滚到原来的版本。'}
+              </div>
+              {noPackage && <div className="mt-1 text-[12px] text-warn">v{latest?.version} 的 {helper.package} 程序包还没上传完成（发布后几分钟内就绪），稍后点「检查更新」再试。</div>}
             </div>
-            <button className="btn btn-primary" disabled={!!waiting} onClick={() => setConfirm(true)}>
-              {waiting ? <Loader2 className="animate-spin" /> : <ArrowUpCircle />}
-              {waiting ? '升级中…' : info.update_available ? `升级到 v${latest?.version}` : '重新拉取最新版'}
-            </button>
+            <div className="flex flex-wrap gap-2">
+              {self && helper.prev_version && (
+                <button className="btn" disabled={!!waiting} onClick={() => setConfirmRollback(true)} title="换回升级前保留的旧版本">
+                  <Undo2 /> 回退到 v{helper.prev_version}
+                </button>
+              )}
+              {(!self || info.update_available) && (
+                <button className="btn btn-primary" disabled={!!waiting || noPackage} onClick={() => setConfirm(true)}>
+                  {waiting ? <Loader2 className="animate-spin" /> : <ArrowUpCircle />}
+                  {waiting ? '升级中…' : info.update_available ? `升级到 v${latest?.version}` : '重新拉取最新版'}
+                </button>
+              )}
+            </div>
           </div>
           <label className="flex items-start gap-2.5">
             <input type="checkbox" className="mt-0.5" checked={helper.auto} onChange={(e) => toggleAuto(e.target.checked)} />
@@ -309,10 +393,17 @@ export function UpdateSection() {
         </div>
       )}
 
-      {info.deploy === 'binary' && (
+      {info.deploy === 'binary' && !helper && (
         <div className="mt-4 space-y-2 border-t border-line pt-4 text-[13px]">
-          <div className="font-medium">升级方法（源码部署）</div>
-          <p className="text-[12px] text-ink-3">在源码目录执行（服务名按你的实际配置）。数据目录不受影响，升级前也可以先在「安全与备份」里手动备份一次。</p>
+          <div className="font-medium">升级方法</div>
+          {info.self_unsupported && <p className="text-[12px] text-warn">这台面板不能在界面里一键升级：{info.self_unsupported}。</p>}
+          <p className="text-[12px] text-ink-3">
+            源码部署：在源码目录执行下面的命令（服务名按你的实际配置）。也可以从
+            <a className="mx-1 text-accent hover:underline" href={info.releases_url ?? '#'} target="_blank" rel="noreferrer">
+              发布页
+            </a>
+            下载对应架构的程序包，替换程序和 web/dist 后重启。数据目录不受影响，升级前可以先在「安全与备份」里手动备份一次。
+          </p>
           <Cmd text={SOURCE_UPGRADE} />
         </div>
       )}
@@ -320,11 +411,20 @@ export function UpdateSection() {
       <ConfirmDialog
         open={confirm}
         title={info.update_available ? `升级到 v${latest?.version}？` : '重新拉取最新版？'}
-        description="面板会重启，期间断开 1–3 分钟；正在运行的抢机任务重启后会自动继续。"
+        description={`面板会重启，期间断开${self ? '约 1 分钟' : ' 1–3 分钟'}；正在运行的抢机任务重启后会自动继续。`}
         confirmLabel="开始升级"
         busy={busy}
         onConfirm={apply}
         onClose={() => setConfirm(false)}
+      />
+      <ConfirmDialog
+        open={confirmRollback}
+        title={`回退到 v${helper?.prev_version ?? ''}？`}
+        description="换回升级前保留的旧程序和前端并重启面板；数据不变。"
+        confirmLabel="回退"
+        busy={busy}
+        onConfirm={rollback}
+        onClose={() => setConfirmRollback(false)}
       />
     </Section>
   )

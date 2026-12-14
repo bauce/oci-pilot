@@ -10,6 +10,7 @@ mod ddns;
 mod health_history;
 mod tgbot;
 mod updater;
+mod selfupdate;
 mod tasks;
 mod grabber;
 mod notify;
