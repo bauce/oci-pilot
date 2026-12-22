@@ -12,8 +12,6 @@ services:
     container_name: oci-pilot
     restart: unless-stopped
     init: true
-    networks:
-      - dokploy-network
     ports:
       - "8088:8088"            # 只想本机访问（配合反向代理）：改成 "127.0.0.1:8088:8088"
     volumes:
@@ -22,8 +20,8 @@ services:
       OCI_PILOT_EDITION: lite  # lite = 精简版（个人使用）；full = 完整版。也可以在「系统设置 → 界面模式」里切换
       TZ: Asia/Shanghai
       # OCI_PILOT_PASSWORD: ""  # 可选：用环境变量固定面板密码，不在网页里设置
-
-
+    networks:
+      - dokploy-network
 
 networks:
   dokploy-network:
