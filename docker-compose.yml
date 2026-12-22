@@ -15,7 +15,7 @@ services:
     networks:
       - dokploy-network
     ports:
-      - "8088:8088"            # 只想本机访问（配合反向代理）：改成 "127.0.0.1:8088:8088"
+      - "8088"            # 只想本机访问（配合反向代理）：改成 "127.0.0.1:8088:8088"
     volumes:
       - ./data:/app/data
     environment:
@@ -27,6 +27,7 @@ services:
 
 networks:
   dokploy-network:
+    external: true
 
   # 可选：没有域名时用 Cloudflare 临时隧道获得一个 https 地址（地址在 `docker compose logs tunnel` 里）
   # tunnel:
